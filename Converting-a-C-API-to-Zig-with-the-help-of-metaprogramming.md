@@ -1,0 +1,742 @@
+One of the nicest things about programming in Zig is the cleaner manner by which we handle 
+errors. When we have to interact with a C API though, we lose this nicety. We end up forced to 
+programmer in a C manner in Zig. That's one of the reason why my project, 
+[Zigar](https://github.com/chung-leong/zigar), still relies on C in certain critical parts. The 
+payoff from rewriting every to Zig just hasn't seemed large enough. 
+
+Recently I decided to finally bite the bullet and get rid of the C stuff. I had just published
+the Zigft library. I know that "Zigifying" a C API with the help of function transform is going to 
+be a lot easier. 
+
+## What is function transform?
+
+Function transform is a way of generating wrapper functions automatically using Zig comptime
+programming. Suppose we have an API consisting of functions returning `true` on success and 
+`false` on failure. We want instead functions returning `void` on success and `error.Unexpected` 
+on failure. Here's how the transform function would look:
+
+```zig
+const std = @import("std");
+const fn_transform = @import("zigft/fn-transform.zig");
+
+const Error = error{Unexpected};
+
+fn Translated(comptime FT: type) type {
+    var f = @typeInfo(FT).@"fn";
+    f.return_type = Error!void;
+    f.calling_convention = .auto;
+    return @Type(.{ .@"fn" = f });
+}
+
+fn translate(comptime func: anytype) Translated(@TypeOf(func)) {
+    const NewFn = Translated(@TypeOf(func));
+    const ns = struct {
+        fn call(args: std.meta.ArgsTuple(NewFn)) Error!void {
+            if (!@call(.auto, func, args)) return error.Unexpected;
+        }
+    };
+    return fn_transform.spreadArgs(ns.call, .auto);
+}
+```
+
+So we start with a function that accepts a [`ArgsTuple`](https://ziglang.org/documentation/0.14.0/std/#std.meta.ArgsTuple) 
+as its sole argument. We give it to Zigft's `spreadArgs()`, which returns a function where the 
+tuple items are spread across the argument list. Here's the code in action:
+
+```zig
+extern fn c_do_something(c_uint, c_uint) callconv(.c) bool;
+extern fn c_do_something_else(*c_uint, *c_uint, *c_uint) callconv(.c) bool;
+
+const doSomething = translate(c_do_something);
+const doSomethingElse = translate(c_do_something_else);
+
+test {
+    @compileLog(doSomething);
+    @compileLog(doSomethingElse);
+}
+```
+```
+Compile Log Output:
+@as(fn (c_uint, c_uint) error{Unexpected}!void, (function 'call2'))
+@as(fn (*c_uint, *c_uint, *c_uint) error{Unexpected}!void, (function 'call3'))
+```
+
+In the above example the new function has the same arguments as the old function, so we simply can
+pass `args` to `@call()`. When we change the argument list, we would need to a construct a new
+`ArgsTuple`, mapping items from the new tuple to the old.
+
+## Code generation
+
+While comptime allows us to "translate" a function from C to Zig, it is not enough when we want to 
+translating a whole API. The immediate problem is that Zig currently does not allow us to attach 
+decls to a struct type through `@Type()`. We simply cannot create a new namespace with callable 
+functions. And even if we could, such a solution would be too difficult to use as the namespace 
+would be a complete mystery box. We need actual code that tells us what functions are available, 
+code from which we can generate autodoc.
+
+In addition to a comptime API translator, Zigft provides a code generator. It generates code that 
+sets up the translator. It also adjusts naming conventions and generate hints for programmers. 
+The rest of this article is going to be about using the code generator. As an exercise, we're going
+to "Zigify" the [Node API](https://nodejs.org/api/n-api.html). You're welcomed to follow along. 
+It's best way to learn how you may take advantage of it in your own projects.
+
+## Getting started
+
+Create an empty directory and grab the necessary code from Github:
+
+```sh
+mkdir napi-demo
+cd napi-demo
+git clone https://github.com/nodejs/node-api-headers.git
+git clone https://github.com/chung-leong/zigft.git
+```
+
+Then add `gen-napi.zig`:
+
+```zig
+const std = @import("std");
+const api_translator = @import("zigft/api-translator.zig");
+
+pub fn main() !void {
+    // create instance of generator
+    var gpa: std.heap.DebugAllocator(.{}) = .init;
+    var generator: *api_translator.CodeGenerator(.{
+        .include_paths = &.{"node-api-headers/include"},
+        .header_paths = &.{"node_api.h"},
+        .zigft_path = "zigft/",
+        .c_error_type = "napi_status",
+        .filter_fn = filter,
+        .type_name_fn = getTypeName,
+        .fn_name_fn = getFnName,
+        .enum_name_fn = getEnumName,
+        .error_name_fn = getErrorName,
+    }) = try .init(gpa.allocator());
+    defer generator.deinit();
+    // analyze the headers
+    try generator.analyze();
+    // save translated code to file
+    const path = try std.fs.path.resolve(generator.allocator, &.{
+        generator.cwd,
+        "gen-napi-output.zig",
+    });
+    var file = try std.fs.createFileAbsolute(path, .{});
+    try generator.print(file.writer());
+    file.close();
+}
+
+const camelize = api_translator.camelize;
+const snakify = api_translator.snakify;
+const prefix = "napi_";
+
+fn filter(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, prefix);
+}
+
+fn getFnName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return camelize(allocator, name, prefix.len, false);
+}
+
+fn getTypeName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return camelize(allocator, name, prefix.len, true);
+}
+
+fn getEnumName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return snakify(allocator, name, prefix.len);
+}
+
+fn getErrorName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return getTypeName(allocator, name);
+}
+```
+
+The code above is our initial attempt. Node API is fairly large so we're not going to get 
+everything right on the first try. Translating it is going to be an incremental process.
+
+`CodeGenerator` is a parameterized type that accepts an option struct. The options, for the most
+part, are self-explanatory. One key option is `c_error_type`, which is the enum type returned by 
+the API's functions. In the present case it's 
+[`napi_status`](https://nodejs.org/api/n-api.html#napi_status). The `filter_fn` callback is also
+important. Because C has no concept of namespace, we need a way to filter out types and functions
+from header files that the API header file includes. Here, we simply look for the `napi_` prefix.
+
+The other callbacks are used to change the names of various items. In Zig, the convention is 
+camelCase for functions, CamelCase for types and errors, and snake_case for enum items. Two 
+functions are provided to help you make the necessary changes: `camelize()` and `snakify()`.
+
+Callbacks are also available for names of struct fields and function parameters. The convention
+for these in C will generally match the one used by Zig, so they're omitted here.
+
+After setting up the code generator, it's just a matter of callings its `analyze()` method to 
+process the header file and `print()` to save its output to a file.
+
+When you open `gen-napi-output.zig`, the first thing you'll notice is that error set derived 
+from [`napi_status`](https://nodejs.org/api/n-api.html#napi_status):
+
+```zig
+pub const Error = error{
+    InvalidArg,
+    ObjectExpected,
+    StringExpected,
+    NameExpected,
+    FunctionExpected,
+    NumberExpected,
+    BooleanExpected,
+    ArrayExpected,
+    GenericFailure,
+    PendingException,
+    Cancelled,
+    EscapeCalledTwice,
+    HandleScopeMismatch,
+    CallbackScopeMismatch,
+    QueueFull,
+    Closing,
+    BigintExpected,
+    DateExpected,
+    ArraybufferExpected,
+    DetachableArraybufferExpected,
+    WouldDeadlock,
+    NoExternalBuffersAllowed,
+    CannotRunJs,
+    Unexpected,
+};
+```
+
+The code generator uses the `enum_is_error_fn` callback to decide whether an enum item represents
+an error. The default implementation returns `true` when an item has a non-zero value. Basically,
+the first item is assumed to be the one and only positive status. This is a fairly common scheme.
+
+The API translator is capable of handling scenarios where there're multiple positive statuses.
+
+Scroll down further, you'll see various type definitions. Some of them need adjustments. We'll 
+get to that later. Keep scrolling until you see the declaration of `getBoolean()`:
+
+```zig
+pub const getBoolean: fn (
+    env: Env,
+    value: bool,
+) Error!Value = c_to_zig.translate("napi_get_boolean", true, false, .{});
+```
+
+The [original function](https://nodejs.org/api/n-api.html#napi_get_boolean) has the following 
+signature:
+
+```c
+napi_status napi_get_boolean(napi_env env, bool value, napi_value* result);
+```
+
+In C, we need to provide a pointer for the output value. C APIs oftens employ this convention, 
+which isn't very convenient. The translator fixes this. The new function returns the output value 
+instead. Instead of this:
+
+```zig
+   var args: [2]napi.napi_values = undefined;
+   const s1 = napi.napi_get_boolean(env, true, &args[0]);
+   if (s1 != napi.napi_ok) return s1;
+   const s2 = napi.napi_get_boolean(env, false, &args[1]);
+   if (s2 != napi.napi_ok) return s2;
+   return foo(&args);
+```
+
+We can now do this:
+
+```zig
+    try foo(&.{
+        try napi.getBoolean(env, true),
+        try napi.getBoolean(env, false),
+    });
+```
+
+The first argument to `c_to_zig.translate()` is the name of the C func. We use a name here 
+instead referencing the function directly to allow for lazy binding.
+
+The second argument, a `bool`, determines whether the new function returns an error union. 
+It usually `true` when the C function returns the type specified thru `options.c_error_type`. 
+You make the generator specify `false` here for particular function using the 
+`error_union_is_returned_fn` callback if the status is actually wanted. 
+
+The third argument is a tuple containing argument types of the new function. It's typically empty, 
+as argument types can usaully be obtained through the translator's global substutition table. If 
+you scroll all the way down to the bottom of the file you'll see this table:
+
+```zig
+const c_to_zig = api_translator.Translator(.{
+    .c_import_ns = c,
+    .substitutions = &.{
+        .{ .old = ?*anyopaque, .new = *anyopaque },
+        .{ .old = ?*c.struct_uv_loop_s, .new = *Anonymous0001 },
+        // ...
+        .{ .old = c.napi_env, .new = Env },
+        // ...
+        .{ .old = c.napi_value, .new = Value },
+        .{ .old = c.node_api_basic_env, .new = *Anonymous0000 },
+        .{ .old = c.node_api_basic_finalize, .new = Finalize },
+    },
+    .error_scheme = api_translator.BasicErrorScheme(Status, Error, Error.Unexpected),
+});
+```
+
+Because C enums aren't actually unique types, they can't be handled this way. The 
+per-function tuple is always used for such arguments: 
+
+```zig
+pub const releaseThreadsafeFunction: fn (
+    func: ThreadsafeFunction,
+    mode: ThreadsafeFunctionReleaseMode,
+) Error!void = c_to_zig.translate("napi_release_threadsafe_function", true, false, .{ .@"1" = ThreadsafeFunctionReleaseMode });
+```
+
+In the original function, `mode` is simply a `c_uint`. In the new function, it's an enum. That 
+allows you specify its value using an enum literal:
+
+```zig
+try napi.releaseThreadsafeFunction(func, .release);
+```
+
+At the very bottom of the file you'll see a simple sanity check added by the code genreator:
+
+```zig
+test {
+    inline for (comptime std.meta.declarations(@This())) |decl| {
+        _ = @field(@This(), decl.name);
+    }
+}
+```
+
+You can run the test using the following command:
+
+```sh
+zig test gen-napi-output.zig -Inode-api-headers/include
+```
+
+While looking through the substitution table and function listing you might have noticed the 
+appearances of types with "Anonymous000X" as their names:
+
+```zig
+pub const getLastErrorInfo: fn (
+    env: *Anonymous0000,
+) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
+```
+
+This is a sign that our filter function is filtering out types that are actually needed. As it 
+turns out, some of the newer types and functions in Node API acutally use the "node_api_" prefix
+instead of "napi_". We need to adjust our code to account for this:
+
+```zig
+        const prefixes = .{
+            "node_api_",
+            "napi_",
+        };
+        const camelize = api_translator.camelize;
+        const snakify = api_translator.snakify;
+
+        fn filter(name: []const u8) bool {
+            return inline for (prefixes) |prefix| {
+                if (std.mem.startsWith(u8, name, prefix)) break true;
+            } else false;
+        }
+
+        fn getFnName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+            return inline for (prefixes) |prefix| {
+                if (std.mem.startsWith(u8, name, prefix))
+                    break camelize(allocator, name, prefix.len, false);
+            } else name;
+        }
+
+        fn getTypeName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+            return inline for (prefixes) |prefix| {
+                if (std.mem.startsWith(u8, name, prefix))
+                    break camelize(allocator, name, prefix.len, true);
+            } else name;
+        }
+
+        fn getEnumName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+            return inline for (prefixes) |prefix| {
+                if (std.mem.startsWith(u8, name, prefix))
+                    break snakify(allocator, name, prefix.len);
+            } else name;
+        }
+```
+
+After making the above changes and running the program again, we see that 
+[`node_api_basic_env`](https://nodejs.org/api/n-api.html#node_api_basic_env) is no longer ignored 
+and the declaration for `getLastErrorInfo()` has become:
+
+```zig
+pub const getLastErrorInfo: fn (
+    env: BasicEnv,
+) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
+```
+
+Consistent with the documentation, we also see that the new type `BasicEnv` is simply a variant of 
+`Env`:
+
+```zig
+pub const Env = *opaque {};
+pub const NogcEnv = *@typeInfo(Env).pointer.child;
+pub const BasicEnv = *@typeInfo(Env).pointer.child;
+```
+
+As nearly all Node API functions accepts an `napi_env` as their first argument, it'd be more 
+convenient if we threat it as these functions' `self` argument. Turning them into methods, 
+basically. To do this, we add the `c_root_struct` option:
+
+```zig
+        .c_root_struct = "napi_env",
+```
+
+`napi_env` is actually a pointer to an opaque. The code generator is smart enough through, to 
+know that the target type, namely the opaque, is the one we're referring to. 
+
+After making the change and regenerating the code again, we see that `getBoolean()` now accepts 
+`*@This()` as its first argument:
+
+```zig
+pub const getBoolean: fn (
+    env: *@This(),
+    value: bool,
+) Error!Value = c_to_zig.translate("napi_get_boolean", true, false, .{});
+```
+
+So we can call it without specifying the namespace:
+
+```zig
+    try foo(&.{
+        try env.getBoolean(true),
+        try env.getBoolean(false),
+    });
+```
+
+Variants of `Env` have now become:
+
+```zig
+pub const NogcEnv = *@This();
+pub const BasicEnv = *@This();
+```
+
+While functions that can work in a more limited environment still show that there're different
+from other function in API:
+
+```zig
+pub const getLastErrorInfo: fn (
+    env: BasicEnv,
+) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
+```
+
+So everything is good. Let us now address issues we noticed earlier. The following enum is clearly
+supposed to be a bitfield. Most of its items have values that are powers of two:
+
+```zig
+pub const PropertyAttributes = enum(c_uint) {
+    default = 0x0000,
+    writable = 0x0001,
+    enumerable = 0x0002,
+    configurable = 0x0004,
+    static = 0x0400,
+    default_method = 0x0005,
+    default_jsproperty = 0x0007,
+    _,
+};
+```
+
+And this one too:
+
+```zig
+pub const KeyFilter = enum(c_uint) {
+    key_all_properties = 0x00,
+    key_writable = 0x01,
+    key_enumerable = 0x02,
+    key_configurable = 0x04,
+    key_skip_strings = 0x08,
+    key_skip_symbols = 0x10,
+    _,
+};
+```
+
+Plus its items have the unnecessary "key_" prefix. 
+
+These enums too have items with unwanted prefixes:
+
+```zig
+pub const ThreadsafeFunctionReleaseMode = enum(c_uint) {
+    tsfn_release,
+    tsfn_abort,
+    _,
+};
+pub const ThreadsafeFunctionCallMode = enum(c_uint) {
+    tsfn_nonblocking,
+    tsfn_blocking,
+    _,
+};
+```
+
+Let us  get rid of these first. All we have to do is add them to the list of prefixes:
+
+```zig
+const prefixes = .{
+    "node_api_",
+    "napi_key_",
+    "napi_tsfn_",
+    "napi_",
+};
+```
+
+To convert enum types into packed struct, we add a `enum_is_packed_struct_fn` callback:
+
+```zig
+        .enum_is_packed_struct_fn = isPackedStruct,
+```
+```zig
+const packed_structs = .{
+    "napi_property_descriptor",
+    "napi_key_filter",
+};
+
+fn isPackedStruct(enum_name: []const u8) bool {
+    return inline for (packed_structs) |packed_struct| {
+        if (std.mem.eql(u8, enum_name, packed_struct)) break true;
+    } else false;
+}
+```
+
+After these changes `napi_property_attributes` is now translated as follows:
+
+```zig
+pub const PropertyAttributes = packed struct(c_uint) {
+    writable: bool = false,
+    enumerable: bool = false,
+    configurable: bool = false,
+    _: u7 = 0,
+    static: bool = false,
+    __: std.meta.Int(.unsigned, @bitSizeOf(c_uint) - 11) = 0,
+    
+    pub const default: @This() = .{};
+    pub const default_method: @This() = .{ .writable = true, .configurable = true };
+    pub const default_jsproperty: @This() = .{ .writable = true, .enumerable = true, .configurable = true };
+};
+```
+
+Items that are power of two become bitfields, while those that are not become constants. And the 
+same happens for `napi_key_filter`:
+
+```zig
+pub const Filter = packed struct(c_uint) {
+    writable: bool = false,
+    enumerable: bool = false,
+    configurable: bool = false,
+    skip_strings: bool = false,
+    skip_symbols: bool = false,
+    _: std.meta.Int(.unsigned, @bitSizeOf(c_uint) - 5) = 0,
+    
+    pub const all_properties: @This() = .{};
+};
+```
+
+Okay, we're almost done. Just a couple more things we need to fix. Our efforts so far have left 
+some functions with incorrect pointer types:
+
+```zig
+pub const callFunction: fn (
+    env: *@This(),
+    recv: Value,
+    func: Value,
+    argc: usize,
+    argv: *const Value,
+) Error!Value = c_to_zig.translate("napi_call_function", true, false, .{});
+```
+
+As there's no distinction between `*` and `[*]` pointers in C, the code generator uses the 
+`ptr_is_many_fn` callback to separate the two. By default, pointers are assumed to be single
+unless they point to a character type. 
+
+While we could use our own callback to change `*const Value` to `[*]const Value`, we're not going 
+to do that. Instead, we'll use a different callback, `param_is_slice_len_fn`, to merge `argc` and 
+`argv` into a slice pointer. This callback works on a per-function basis and overrides the results
+from `ptr_is_many_fn` (and `ptr_is_null_terminated_fn`).
+
+First, we need to collect the names of functions that we to change. As Node API is inconsistent in
+its ordering, we need to divide the functions into two groups: one where the length comes before 
+the pointer and one where the length comes after:
+
+```zig
+const slice_len_before_fns = .{
+    "napi_create_external_buffer",
+    "napi_create_buffer_copy",
+    "napi_call_function",
+    "napi_new_instance",
+    "napi_make_callback",
+};
+const slice_len_after_fns = .{
+    "napi_create_string_latin1",
+    "napi_create_string_utf8",
+    "napi_create_string_utf16",
+    "napi_create_external_arraybuffer",
+    "napi_create_function",
+    "napi_define_class",
+    "napi_fatal_error",
+};
+```
+
+Then we add the callback:
+
+```zig
+        .param_is_slice_len_fn = getPtrParamIndex,
+```
+```zig
+fn getPtrParamIndex(fn_name: []const u8, _: ?[]const u8, arg_index: usize, type_name: []const u8) ?usize {
+    if (!std.mem.eql(u8, type_name, "usize")) return null;
+    return inline for (slice_len_before_fns) |before_fn_name| {
+        if (std.mem.eql(u8, fn_name, before_fn_name)) break arg_index + 1;
+    } else inline for (slice_len_after_fns) |after_fn_name| {
+        if (std.mem.eql(u8, fn_name, after_fn_name)) break arg_index - 1;
+    } else null;
+}
+```
+
+The declaration of `callFunction()` now looks like this:
+
+```zig
+pub const callFunction: fn (
+    env: *@This(),
+    recv: Value,
+    func: Value,
+    argv: []const Value,
+) Error!Value = c_to_zig.translateMerge("napi_call_function", true, false, .{}, &.{
+    .{ .ptr_index = 4, .len_index = 3 },
+});
+```
+
+`translateMerge()` performs a secondary transform on the function from `translate()`, merging 
+`ptr` and `len` into a single slice pointer. It's can handle `void/anyopaque` pointers, which 
+get turned into `[]u8`.
+
+Next, we'll deal with a rather knotty problem--optional arguments. Because C allows pointers to be
+null, every pointer argument can potentially be optional. For most functions, that's not the case. 
+A null pointer would cause a crash more often than not.
+
+The code generator deals with this situation using two callbacks: `ptr_is_optional_fn` works at the 
+type level. The default implementation simply returns `false`, making all pointer types 
+non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you more 
+precisely specify which argument can be optional. The latter is the one we'll use:
+
+From looking through the [Node API documentation](https://nodejs.org/api/n-api.html), we know that
+arguments with these names are always optional:
+
+```zig
+const alway_optional_params = .{
+    "finalize_hint",
+    "code",
+};
+```
+
+Other instances need to be specified by function name and argument number:
+
+```zig
+const optional_params = .{
+    .{ .fn_name = "node_api_post_finalizer", .arg_indices = .{ 2, 3 } },
+    .{ .fn_name = "napi_add_finalizer", .arg_indices = .{ 2, 4 } },
+    .{ .fn_name = "napi_define_class", .arg_indices = .{ 4 } },
+    .{ .fn_name = "napi_wrap", .arg_indices = .{ 3, 4 } },
+    .{ .fn_name = "napi_property_descriptor", .arg_indices = .{ 0, 1 } },
+    .{ .fn_name = "napi_create_function", .arg_indices = .{0} },
+    .{ .fn_name = "napi_create_external", .arg_indices = .{ 2, 3 } },
+    .{ .fn_name = "napi_create_external_arraybuffer", .arg_indices = .{ 3, 4 } },
+    .{ .fn_name = "napi_create_threadsafe_function", .arg_indices = .{ 6, 7, 8, 9 } },
+    .{ .fn_name = "napi_fatal_error", .arg_indices = .{1} },
+    .{ .fn_name = "napi_finalize", .arg_indices = .{2} },
+    // function pointers
+    .{ .fn_name = "napi_finalize", .arg_indices = .{2} },
+    .{ .fn_name = "napi_threadsafe_function_call_js", .arg_indices = .{ 2, 3 } },
+};
+```
+
+And the callback itself:
+
+```zig
+        .param_is_optional_fn = isParamOptional, 
+```
+```zig
+
+fn isParamOptional(fn_name: []const u8, param_name: ?[]const u8, param_index: usize, _: []const u8) ?bool {
+    return inline for (alway_optional_params) |name| {
+        if (std.mem.eql(u8, param_name, name)) break true;
+    } else inline for (optional_params) |f| {
+        if (std.mem.eql(u8, fn_name, f.fn_name,)) 
+            if (std.mem.indexOfScalar(usize, &f.arg_indices, param_index) != null) break true;
+    } else null;
+}
+```
+
+The last problem we have is related to non-const pointers. The API translator assumes that 
+non-const pointers at the end of the argument list are used for output variables. Sometimes that's
+not the case:
+
+```zig
+pub const moduleRegister: fn () Module = c_to_zig.translate("napi_module_register", false, false, .{});
+```
+```c
+NAPI_EXTERN void NAPI_CDECL
+napi_module_register(napi_module* mod);
+```
+
+The pointer `mod` is used for both input and output. To tell the code generator that, we use the 
+`param_is_input_fn` callback:
+
+```zig
+const inout_params = .{
+    .{ .fn_name = "napi_module_register", .arg_indices = .{0} },
+};
+```
+```zig
+        .param_is_input_fn = isParamInput,
+```
+```zig
+fn isParamInput(fn_name: []const u8, _: ?[]const u8, param_index: usize, _: []const u8) ?bool {
+    return inline for (inout_params) |f| {
+        if (std.mem.eql(u8, fn_name, f.fn_name))
+            if (std.mem.indexOfScalar(usize, &f.arg_indices, param_index) != null) break true;
+    } else false;
+}
+```
+
+`moduleRegister()` now becomes:
+
+```zig
+pub const moduleRegister: fn (
+    mod: *Module,
+) void = c_to_zig.translate("napi_module_register", false, false, .{ .@"0" = inout(*Module) });
+```
+
+We're basically done at this point. If there're problems remaining, these would have to be fixed 
+manually. As a final touch, we'll add some doc comment to our code, using the `doc_comment_fn`
+callback:
+
+```zig
+        .doc_comment_fn = getDocComment,
+```
+```zig
+fn getDocComment(allocator: std.mem.Allocator, old_name: []const u8, _: []const u8) std.mem.Allocator.Error!?[]const u8 {
+    return try std.fmt.allocPrint(allocator, "https://nodejs.org/api/n-api.html#{s}", .{old_name});
+}
+```
+
+We're just linking to the documentation of the original functions. To see what the autodoc looks 
+like, run the following command:
+
+```sh
+zig build-lib gen-napi-output.zig -lc -Inode-api-headers/include -femit-docs
+```
+
+Start an HTTP server:
+
+```sh
+npx http-server ./docs
+```
+
+And open the page in the browser:
+
+![Zig autodoc](images/autodoc.png)
+
+It's somewhat disappointing that autodoc doesn't recognize our new functions as such. At least
+the information is there and we can search for things. Hopefully autodoc will be smarter in the 
+future. 
+
