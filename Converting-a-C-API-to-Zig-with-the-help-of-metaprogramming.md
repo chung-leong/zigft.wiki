@@ -225,8 +225,8 @@ napi_status napi_get_boolean(napi_env env, bool value, napi_value* result);
 ```
 
 In C, we need to provide a pointer for the output value. C APIs oftens employ this convention, 
-which isn't very convenient. The translator fixes this. The new function returns the output value 
-instead. Instead of this:
+which isn't very convenient. The translator fixes this. The new function returns the output so 
+that instead of this:
 
 ```zig
    var args: [2]napi.napi_values = undefined;
@@ -237,7 +237,7 @@ instead. Instead of this:
    return foo(&args);
 ```
 
-We can now do this:
+We do this:
 
 ```zig
     try foo(&.{
@@ -250,13 +250,18 @@ The first argument to `c_to_zig.translate()` is the name of the C func. We use a
 instead referencing the function directly to allow for lazy binding.
 
 The second argument, a `bool`, determines whether the new function returns an error union. 
-It usually `true` when the C function returns the type specified thru `options.c_error_type`. 
-You make the generator specify `false` here for particular function using the 
-`error_union_is_returned_fn` callback if the status is actually wanted. 
+It's usually `true` when the C function returns the type specified by `options.c_error_type`. 
+You can make the generator emit `false` here using the `error_union_is_returned_fn` callback
+if a particular function is supposed to return the status. 
 
-The third argument is a tuple containing argument types of the new function. It's typically empty, 
-as argument types can usaully be obtained through the translator's global substutition table. If 
-you scroll all the way down to the bottom of the file you'll see this table:
+The third argument, another `bool`, is only relevant when there're multiple status codes indicating
+success. When `true`, the new function will return `void`, discarding the status. The idea here is 
+that only a few functions can succeed in multiple ways. You can specify which ones using the 
+`status_is_returned_fn` callback.
+
+The fourth argument is a tuple containing argument types of the new function. It's typically empty 
+as argument types can be obtained from the translator's global substitution table. If you scroll 
+all the way down to the bottom of the file you'll see this table:
 
 ```zig
 const c_to_zig = api_translator.Translator(.{
@@ -275,8 +280,8 @@ const c_to_zig = api_translator.Translator(.{
 });
 ```
 
-Because C enums aren't actually unique types, they can't be handled this way. The 
-per-function tuple is always used for such arguments: 
+Because C enums aren't unique types, they can't be handled this way. The per-function tuple is 
+always used for such arguments: 
 
 ```zig
 pub const releaseThreadsafeFunction: fn (
@@ -292,7 +297,7 @@ allows you specify its value using an enum literal:
 try napi.releaseThreadsafeFunction(func, .release);
 ```
 
-At the very bottom of the file you'll see a simple sanity check added by the code genreator:
+At the very bottom of the file you'll see a simple sanity check added by the code generator:
 
 ```zig
 test {
@@ -308,8 +313,8 @@ You can run the test using the following command:
 zig test gen-napi-output.zig -Inode-api-headers/include
 ```
 
-While looking through the substitution table and function listing you might have noticed the 
-appearances of types with "Anonymous000X" as their names:
+While looking through the substitution table and function listing, you might have noticed the 
+appearances of types with "AnonymousXXXX" as their names:
 
 ```zig
 pub const getLastErrorInfo: fn (
@@ -318,43 +323,45 @@ pub const getLastErrorInfo: fn (
 ```
 
 This is a sign that our filter function is filtering out types that are actually needed. As it 
-turns out, some of the newer types and functions in Node API acutally use the "node_api_" prefix
-instead of "napi_". We need to adjust our code to account for this:
+turns out, some of the newer types and functions in Node API use the "node_api_" prefix instead 
+of "napi_". We need to adjust our code to account for this:
 
 ```zig
-        const prefixes = .{
-            "node_api_",
-            "napi_",
-        };
-        const camelize = api_translator.camelize;
-        const snakify = api_translator.snakify;
+const prefixes = .{
+    "node_api_",
+    "napi_",
+};
 
-        fn filter(name: []const u8) bool {
-            return inline for (prefixes) |prefix| {
-                if (std.mem.startsWith(u8, name, prefix)) break true;
-            } else false;
-        }
+fn filter(name: []const u8) bool {
+    return inline for (prefixes) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix)) break true;
+    } else false;
+}
 
-        fn getFnName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
-            return inline for (prefixes) |prefix| {
-                if (std.mem.startsWith(u8, name, prefix))
-                    break camelize(allocator, name, prefix.len, false);
-            } else name;
-        }
+fn getFnName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return inline for (prefixes) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix))
+            break camelize(allocator, name, prefix.len, false);
+    } else name;
+}
 
-        fn getTypeName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
-            return inline for (prefixes) |prefix| {
-                if (std.mem.startsWith(u8, name, prefix))
-                    break camelize(allocator, name, prefix.len, true);
-            } else name;
-        }
+fn getTypeName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return inline for (prefixes) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix))
+            break camelize(allocator, name, prefix.len, true);
+    } else name;
+}
 
-        fn getEnumName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
-            return inline for (prefixes) |prefix| {
-                if (std.mem.startsWith(u8, name, prefix))
-                    break snakify(allocator, name, prefix.len);
-            } else name;
-        }
+fn getEnumName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return inline for (prefixes) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix))
+            break snakify(allocator, name, prefix.len);
+    } else name;
+}
+
+fn getErrorName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return getTypeName(allocator, name);
+}
 ```
 
 After making the above changes and running the program again, we see that 
@@ -373,21 +380,21 @@ Consistent with the documentation, we also see that the new type `BasicEnv` is s
 ```zig
 pub const Env = *opaque {};
 pub const NogcEnv = *@typeInfo(Env).pointer.child;
-pub const BasicEnv = *@typeInfo(Env).pointer.child;
+pub const BasicEnv = NogcEnv;
 ```
 
 As nearly all Node API functions accepts an `napi_env` as their first argument, it'd be more 
-convenient if we threat it as these functions' `self` argument. Turning them into methods, 
-basically. To do this, we add the `c_root_struct` option:
+convenient if we threat it as these functions' `self` argument. We want to turn them into methods,
+in other words. To do this, we add the `c_root_struct` option:
 
 ```zig
         .c_root_struct = "napi_env",
 ```
 
-`napi_env` is actually a pointer to an opaque. The code generator is smart enough through, to 
-know that the target type, namely the opaque, is the one we're referring to. 
+`napi_env` is actually a pointer to an opaque. The code generator is smart enough to know that 
+the target type, namely the opaque, is the type we're referring to. 
 
-After making the change and regenerating the code again, we see that `getBoolean()` now accepts 
+After making the change and regenerating the code, we see that `getBoolean()` now accepts 
 `*@This()` as its first argument:
 
 ```zig
@@ -410,11 +417,11 @@ Variants of `Env` have now become:
 
 ```zig
 pub const NogcEnv = *@This();
-pub const BasicEnv = *@This();
+pub const BasicEnv = NogcEnv;
 ```
 
 While functions that can work in a more limited environment still show that there're different
-from other function in API:
+from others in API:
 
 ```zig
 pub const getLastErrorInfo: fn (
@@ -422,8 +429,8 @@ pub const getLastErrorInfo: fn (
 ) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
 ```
 
-So everything is good. Let us now address issues we noticed earlier. The following enum is clearly
-supposed to be a bitfield. Most of its items have values that are powers of two:
+So everything is good. Let us now address issues we had noticed earlier. The following enum is 
+clearly supposed to be bit-fields. Most of its items have values that are powers of two:
 
 ```zig
 pub const PropertyAttributes = enum(c_uint) {
@@ -438,7 +445,7 @@ pub const PropertyAttributes = enum(c_uint) {
 };
 ```
 
-And this one too:
+And this one as well:
 
 ```zig
 pub const KeyFilter = enum(c_uint) {
@@ -469,7 +476,7 @@ pub const ThreadsafeFunctionCallMode = enum(c_uint) {
 };
 ```
 
-Let us  get rid of these first. All we have to do is add them to the list of prefixes:
+Let us get rid of these first. All we have to do is add them to the list of prefixes:
 
 ```zig
 const prefixes = .{
@@ -515,7 +522,7 @@ pub const PropertyAttributes = packed struct(c_uint) {
 };
 ```
 
-Items that are power of two become bitfields, while those that are not become constants. And the 
+Items that are power of two become bit-fields, while those that are not become constants. And the 
 same happens for `napi_key_filter`:
 
 ```zig
@@ -548,14 +555,14 @@ As there's no distinction between `*` and `[*]` pointers in C, the code generato
 `ptr_is_many_fn` callback to separate the two. By default, pointers are assumed to be single
 unless they point to a character type. 
 
-While we could use our own callback to change `*const Value` to `[*]const Value`, we're not going 
-to do that. Instead, we'll use a different callback, `param_is_slice_len_fn`, to merge `argc` and 
-`argv` into a slice pointer. This callback works on a per-function basis and overrides the results
-from `ptr_is_many_fn` (and `ptr_is_null_terminated_fn`).
+While we could use a callback to change `*const Value` to `[*]const Value`, we're not going to do 
+that. Instead, we'll use a different callback, `param_is_slice_len_fn`, to merge `argc` and `argv` 
+into a slice pointer. This callback works on a per-function basis and overrides the results from 
+`ptr_is_many_fn` (and `ptr_is_null_terminated_fn`).
 
 First, we need to collect the names of functions that we to change. As Node API is inconsistent in
-its ordering, we need to divide the functions into two groups: one where the length comes before 
-the pointer and one where the length comes after:
+argument ordering, we need to divide the functions into two groups: one where the length comes 
+before  the pointer and one where the length comes after:
 
 ```zig
 const slice_len_before_fns = .{
@@ -605,8 +612,8 @@ pub const callFunction: fn (
 });
 ```
 
-`translateMerge()` performs a secondary transform on the function from `translate()`, merging 
-`ptr` and `len` into a single slice pointer. It's can handle `void/anyopaque` pointers, which 
+`translateMerge()` performs a secondary transform on the result from `translate()`, merging 
+`ptr` and `len` into a single slice pointer. It can handle `void/anyopaque` pointers, which 
 get turned into `[]u8`.
 
 Next, we'll deal with a rather knotty problem--optional arguments. Because C allows pointers to be
@@ -615,8 +622,8 @@ A null pointer would cause a crash more often than not.
 
 The code generator deals with this situation using two callbacks: `ptr_is_optional_fn` works at the 
 type level. The default implementation simply returns `false`, making all pointer types 
-non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you more 
-precisely specify which argument can be optional. The latter is the one we'll use:
+non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you to more 
+precisely specify which argument is optional. The latter is the one we'll use:
 
 From looking through the [Node API documentation](https://nodejs.org/api/n-api.html), we know that
 arguments with these names are always optional:
@@ -649,13 +656,12 @@ const optional_params = .{
 };
 ```
 
-And the callback itself:
+And here's the callback itself:
 
 ```zig
         .param_is_optional_fn = isParamOptional, 
 ```
 ```zig
-
 fn isParamOptional(fn_name: []const u8, param_name: ?[]const u8, param_index: usize, _: []const u8) ?bool {
     return inline for (alway_optional_params) |name| {
         if (std.mem.eql(u8, param_name, name)) break true;
@@ -682,14 +688,13 @@ The pointer `mod` is used for both input and output. To tell the code generator 
 `param_is_input_fn` callback:
 
 ```zig
-const inout_params = .{
-    .{ .fn_name = "napi_module_register", .arg_indices = .{0} },
-};
-```
-```zig
         .param_is_input_fn = isParamInput,
 ```
 ```zig
+const inout_params = .{
+    .{ .fn_name = "napi_module_register", .arg_indices = .{0} },
+};
+
 fn isParamInput(fn_name: []const u8, _: ?[]const u8, param_index: usize, _: []const u8) ?bool {
     return inline for (inout_params) |f| {
         if (std.mem.eql(u8, fn_name, f.fn_name))
@@ -707,7 +712,7 @@ pub const moduleRegister: fn (
 ```
 
 We're basically done at this point. If there're problems remaining, these would have to be fixed 
-manually. As a final touch, we'll add some doc comment to our code, using the `doc_comment_fn`
+manually. As a final touch, we'll add some doc comments to our code using the `doc_comment_fn`
 callback:
 
 ```zig
@@ -732,7 +737,7 @@ Start an HTTP server:
 npx http-server ./docs
 ```
 
-And open the page in the browser:
+And open the link in the browser:
 
 ![Zig autodoc](images/autodoc.png)
 
