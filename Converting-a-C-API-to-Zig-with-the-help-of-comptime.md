@@ -313,6 +313,8 @@ You can run the test using the following command:
 zig test gen-napi-output.zig -Inode-api-headers/include
 ```
 
+## Improving on the translation
+
 While looking through the substitution table and function listing, you might have noticed the 
 appearances of types with "AnonymousXXXX" as their names:
 
@@ -383,6 +385,8 @@ pub const NogcEnv = *@typeInfo(Env).pointer.child;
 pub const BasicEnv = NogcEnv;
 ```
 
+## Moving everything into @This()
+
 As nearly all Node API functions accepts an `napi_env` as their first argument, it'd be more 
 convenient if we threat it as these functions' `self` argument. We want to turn them into methods,
 in other words. To do this, we add the `c_root_struct` option:
@@ -428,6 +432,8 @@ pub const getLastErrorInfo: fn (
     env: BasicEnv,
 ) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
 ```
+
+## Redefining enums that actually aren't
 
 So everything is good. Let us now address issues we had noticed earlier. The following enum is 
 clearly supposed to be bit-fields. Most of its items have values that are powers of two:
@@ -538,6 +544,8 @@ pub const Filter = packed struct(c_uint) {
 };
 ```
 
+## Fixing pointers to many items
+
 Okay, we're almost done. Just a couple more things we need to fix. Our efforts so far have left 
 some functions with incorrect pointer types:
 
@@ -616,14 +624,16 @@ pub const callFunction: fn (
 `ptr` and `len` into a single slice pointer. It can handle `void/anyopaque` pointers, which 
 get turned into `[]u8`.
 
+## Allowing pointers to be optional
+
 Next, we'll deal with a rather knotty problem--optional arguments. Because C allows pointers to be
-null, every pointer argument can potentially be optional. For most functions, that's not the case. 
-A null pointer would cause a crash more often than not.
+null, every pointer argument can potentially be optional. For most functions though, that's not 
+really the case. A null pointer would cause a crash more often than not.
 
 The code generator deals with this situation using two callbacks: `ptr_is_optional_fn` works at the 
 type level. The default implementation simply returns `false`, making all pointer types 
 non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you to more 
-precisely specify which argument is optional. The latter is the one we'll use:
+precisely specify which argument is optional. The latter is the what we'll use:
 
 From looking through the [Node API documentation](https://nodejs.org/api/n-api.html), we know that
 arguments with these names are always optional:
@@ -672,7 +682,9 @@ fn isParamOptional(fn_name: []const u8, param_name: ?[]const u8, param_index: us
 }
 ```
 
-The last problem we have is related to non-const pointers. The API translator assumes that 
+## Fixing in/out pointers
+
+The last issue on our plate is related to non-const pointers. The API translator assumes that 
 non-const pointers at the end of the argument list are used for output variables. Sometimes that's
 not the case:
 
@@ -710,6 +722,11 @@ pub const moduleRegister: fn (
     mod: *Module,
 ) void = c_to_zig.translate("napi_module_register", false, false, .{ .@"0" = inout(*Module) });
 ```
+
+Note that `napi_module_register()` is actually deprecated. This is not how a Node API module 
+registers itself. We're only fixing the function for demo purpose.
+
+## Adding doc comments
 
 We're basically done at this point. If there're problems remaining, these would have to be fixed 
 manually. As a final touch, we'll add some doc comments to our code using the `doc_comment_fn`
