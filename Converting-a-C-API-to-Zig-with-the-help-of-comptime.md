@@ -85,8 +85,8 @@ It's best way to learn how you may take advantage of it in your own projects.
 Create an empty directory and grab the necessary code from Github:
 
 ```sh
-mkdir napi-demo
-cd napi-demo
+mkdir napi
+cd napi
 git clone https://github.com/nodejs/node-api-headers.git
 git clone https://github.com/chung-leong/zigft.git
 ```
@@ -651,18 +651,19 @@ Other instances need to be specified by function name and argument number:
 const optional_params = .{
     .{ .fn_name = "node_api_post_finalizer", .arg_indices = .{ 2, 3 } },
     .{ .fn_name = "napi_add_finalizer", .arg_indices = .{ 2, 4 } },
-    .{ .fn_name = "napi_define_class", .arg_indices = .{ 4 } },
+    .{ .fn_name = "napi_define_class", .arg_indices = .{4} },
     .{ .fn_name = "napi_wrap", .arg_indices = .{ 3, 4 } },
     .{ .fn_name = "napi_property_descriptor", .arg_indices = .{ 0, 1 } },
-    .{ .fn_name = "napi_create_function", .arg_indices = .{0} },
+    .{ .fn_name = "napi_create_function", .arg_indices = .{ 1, 4 } },
     .{ .fn_name = "napi_create_external", .arg_indices = .{ 2, 3 } },
     .{ .fn_name = "napi_create_external_arraybuffer", .arg_indices = .{ 3, 4 } },
     .{ .fn_name = "napi_create_threadsafe_function", .arg_indices = .{ 6, 7, 8, 9 } },
-    .{ .fn_name = "napi_fatal_error", .arg_indices = .{1} },
-    .{ .fn_name = "napi_finalize", .arg_indices = .{2} },
+    .{ .fn_name = "napi_fatal_error", .arg_indices = .{0} },
+    .{ .fn_name = "napi_get_cb_info", .arg_indices = .{5} },
     // function pointers
     .{ .fn_name = "napi_finalize", .arg_indices = .{2} },
     .{ .fn_name = "napi_threadsafe_function_call_js", .arg_indices = .{ 2, 3 } },
+
 };
 ```
 
@@ -692,8 +693,7 @@ not the case:
 pub const moduleRegister: fn () Module = c_to_zig.translate("napi_module_register", false, false, .{});
 ```
 ```c
-NAPI_EXTERN void NAPI_CDECL
-napi_module_register(napi_module* mod);
+void napi_module_register(napi_module* mod);
 ```
 
 The pointer `mod` is used for both input and output. To tell the code generator that, we use the 
@@ -725,6 +725,68 @@ pub const moduleRegister: fn (
 
 Note that `napi_module_register()` is actually deprecated. This is not how a Node API module 
 registers itself. We're only fixing the function for demo purpose.
+
+Another function that suffers from this issue is 
+[`napi_get_cb_info()`](https://nodejs.org/api/n-api.html#node_api_basic_env):
+
+```zig
+pub const getCbInfo: fn (
+    env: *@This(),
+    cbinfo: CallbackInfo,
+) Error!std.meta.Tuple(&.{ usize, Value, Value, *anyopaque }) = c_to_zig.translate("napi_get_cb_info", true, false, .{});
+```
+```c
+napi_status napi_get_cb_info(napi_env env,
+                             napi_callback_info cbinfo,
+                             size_t* argc,
+                             napi_value* argv,
+                             napi_value* thisArg,
+                             void** data) 
+```
+
+While `argc` and `argv` are used to retrieve output values, the caller is in a better position to 
+provide the buffer since it knows the length. So we add `napi_get_cb_info` to our list:
+
+```zig
+const inout_params = .{
+    .{ .fn_name = "napi_module_register", .arg_indices = .{0} },
+    .{ .fn_name = "napi_get_cb_info", .arg_indices = .{ 2, 3 } },
+};
+```
+
+`argv` needs to be a `[*]` pointer. Since we can't use merge `argc` and `argv` into a slice here, 
+we have to fix this using the `ptr_is_many_fn` callback:
+
+```zig
+        .ptr_is_many_fn = isPointerMany,
+```
+```zig
+fn isPointerMany(ptr_type: []const u8, child_type: []const u8) bool {
+    if (api_translator.isTargetChar(ptr_type, child_type)) return true;
+    return std.mem.eql(u8, child_type, "napi_value");
+}
+```
+
+At this point we also notice that the `getCbInfo()` returns an `*anyopaque`. This pointer can 
+actually be null, so it needs to be optional. The `param_is_optional_fn` callback is also used 
+for this purpose. We just need to add an entry to `optional_params`:
+
+```zig
+    .{ .fn_name = "napi_get_cb_info", .arg_indices = .{5} },
+```
+
+After these changes, the declaration of `getCbInfo()` becomes:
+
+```zig
+pub const getCbInfo: fn (
+    env: Env,
+    cbinfo: CallbackInfo,
+    argc: *usize,
+    argv: [*]Value,
+) Error!std.meta.Tuple(&.{ Value, ?*anyopaque }) = c_to_zig.translate("napi_get_cb_info", true, false, .{ .@"3" = inout([*]Value), .@"5" = ?*anyopaque });
+```
+
+It's not quite to our liking, but we'll come back to it later.
 
 ## Adding doc comments
 
@@ -762,3 +824,396 @@ It's somewhat disappointing that autodoc doesn't recognize our new functions as 
 the information is there and we can search for things. Hopefully autodoc will be smarter in the 
 future. 
 
+## Seeing the code in action
+
+Time for just to create an actual Node addon. First, save `gen-napi-output.zig` as `napi.zig`.
+We're going to make changes to this file. We want to make sure we don't accidentally overwrite 
+our work.
+
+At the bottom of `napi.zig` add the following:
+
+```zig
+pub const version = c.NAPI_VERSION;
+
+pub fn createAddon(comptime attachExports: anytype) void {
+    _ = struct {
+        export fn node_api_module_get_api_version_v1() i32 {
+            return version;
+        }
+
+        export fn napi_register_module_v1(env: Env, exports: Value) ?Value {
+            attachExports(env, exports) catch |err| {
+                std.debug.print("Unable to register Node API module: {s}", .{@erro(err)});
+            };
+            return null;
+        }
+    };
+}
+```
+
+This is the actual code for registering an addon. This information is gained from looking at the 
+header file and deciphering a number of C macros. Basically two functions are exported under 
+specific names. Node.js will look for these after it loads the shared library containing the 
+addon (which has the extension `.node` instead of `.so`, `.dll`, or `.dynlib`).
+
+`napi_register_module_v1()` receives a JavaScript object. We're supposed to attach functions 
+to it. That's done here using a function supplied at comptime.
+
+Create `addon.zig` and paste in the following:
+
+```zig
+const std = @import("std");
+const napi = @import("napi.zig");
+
+const Env = napi.Env;
+const Value = napi.Value;
+const CallbackInfo = napi.Value;
+
+comptime {
+    napi.createAddon(attachExports);
+}
+
+fn attachExports(env: Env, exports: Value) !void {
+    const callback = try env.createFunction("foo", foo, null);
+    try env.setNamedProperty(exports, "foo", callback);
+}
+
+fn foo(env: Env, _: CallbackInfo) callconv(.c) Value {
+    std.debug.print("Hello world!\n", .{});
+    return env.getUndefined() catch unreachable;
+}
+```
+
+`createFunction()` creates a JavaScript function that calls the supplied C callback. We attach it
+to the export object using `setNamedProperty()`. One problem you might have noticed already is how 
+we can't use `try` in the callback.
+
+Use the following command to create the addon:
+
+```sh
+zig build-lib addon.zig -lc -Inode-api-headers/include -dynamic -femit-bin=test.node
+```
+
+Then start up Node in interactive mode and load the addon using `require()`:
+
+```sh
+node
+```
+```
+Welcome to Node.js v20.10.0.
+Type ".help" for more information.
+> const { foo } = require('./test.node');
+```
+
+And call the function:
+
+```
+> foo();
+Hello world!
+undefined
+>
+```
+
+Yeh! We have just created a Node native-code addon! All it does is print out "Hello world!". 
+Let us now expand upon our addon's functionalities... Well, we actually cannot do that. Our API
+is basically unusable right now because every function in it returns an error union. It's hard to
+get anything done when we can't use `try`.
+
+First we need to engage in more function transform. We're going to create an analog of 
+`createFunction()`, one that accepts Zig functions (that can return errors) instead. Our method 
+will then generate at comptime C wrappers with error-handling code.
+
+## Mo' comptime wrappers
+
+Go back to `napi.zig` and add the following snippet:
+
+```zig
+pub fn createCallback(
+    self: Env,
+    utf8name: ?[]const u8,
+    comptime func: anytype,
+    comptime need_this: bool,
+    data: ?*anyopaque,
+) Error!Value {
+    // TODO
+}
+```
+
+So our version of `createFunction()` is going to be called `createCallback()`. Instead of a 
+function pointer it takes an argument of `anytype`. It also accepts a `bool` indicating whether the
+function wants the JavaScript `this` object.
+
+We'll first add some sanity checking code:
+
+```zig
+    const FT = @TypeOf(func);
+    const f = switch (@typeInfo(FT)) {
+        .@"fn" => |f| f,
+        else => @compileError("Function expected, found '" + @typeName(FT) + "'"),
+    };
+```
+
+Then the following comptime code that examines the argument list:
+
+```zig
+    // figure out how many arguments the function has and whether it needs the data pointer
+    comptime var need_env = false;
+    comptime var need_data = false;
+    comptime var arg_count: usize = 0;
+    comptime {
+        for (f.params, 0..) |param, i| {
+            const PT = param.type orelse @compileError("Missing parameter type");
+            if (PT == Env) {
+                if (i != 0) @compileError("Env is expected to be the first argument");
+                need_env = true;
+            } else if (PT == Value) {
+                arg_count += 1;
+            } else if (@typeInfo(PT) == .pointer) {
+                if (!need_env and i != 0) @compileError("Data pointer is expected to be the first argument");
+                if (need_env and i != 1) @compileError("Data pointer is expected to be the second argument");
+                need_data = true;
+            } else @compileError("Unexpected argument '" + @typeName(PT) + "'");
+        }
+        if (need_this) {
+            if (arg_count == 0) @compileError("Missing this argument");
+            arg_count -= 1;
+        }
+    }
+```
+
+As vararg functions are rare, it doesn't make sense to let each callback fetch their own arguments
+through `getCbInfo()`. Instead, `createCallback()` is going fetch their arguments for them, based 
+on the info from `@typeInfo()`. The type of functions we expect to see look like this:
+
+```zig
+fn foo(env: Env, arg0: Value, arg1: Value) !Value
+```
+
+or this:
+
+```zig
+fn foo(env: Env, this: Value, arg0: Value, arg1: Value) !void
+```
+
+or this:
+
+```zig
+fn foo(env: Env, data: *PointerType, arg0: Value) !Value
+```
+
+Next, we're going to define a namespace that containing the C wrapper: 
+
+```zig
+    const ns = struct {
+        fn callback(env: Env, cb_info: CallbackInfo) callconv(.c) Value {
+            return handleCall(env, cb_info) catch |err| {
+                env.throwError(null, @errorName(err)) catch {};
+                return env.getUndefined() catch @panic("Cannot even get undefined");
+            };
+        }
+
+        fn handleCall(env: Env, cb_info: CallbackInfo) !Value {
+            // retrieve arguments from Node
+            var argc = arg_count;
+            var argv: [arg_count]Value = undefined;
+            const this, const ptr = try env.getCbInfo(cb_info, &argc, &argv);
+            // copy arguments into arg tuple
+            var args: std.meta.ArgsTuple(FT) = undefined;
+            comptime var offset: usize = 0;
+            if (need_env) {
+                args[offset] = env;
+                offset += 1;
+            }
+            if (need_data) {
+                args[offset] = @ptrCast(ptr.?);
+                offset += 1;
+            }
+            if (need_this) {
+                args[offset] = this;
+                offset += 1;
+            }
+            inline for (0..arg_count) |i| {
+                args[offset + i] = if (i < argc) argv[i] else try env.getUndefined();
+            }
+            // call function
+            const retval = @call(.auto, func, args);
+            // check for error if it's possible
+            const result = switch (@typeInfo(@TypeOf(retval))) {
+                .error_union => try retval,
+                else => retval,
+            };
+            // deal with void retval
+            const RT = @TypeOf(result);
+            return switch (RT) {
+                Value => result,
+                void => try env.getUndefined(),
+                else => @compileError("Return value must be void or Value, found '" + @typeName(RT) + "'"),
+            };
+        }
+    };
+```
+
+`callback()` is the actual function whose address will be given to `createFunction()`. All it does 
+is handling errors. The work of invoking the callback is punted to a Zig function, `handleCall()`.
+
+We use `getCbInfo()` to retrieve arguments from Node.js. As mentioned earlier, we aren't 
+particularly happy with this function's not-so-Zig-like interface. It's good that it's not going
+to be a front-facing function in our revised API.  
+
+We allow callbacks to return `void` instead of `Value` since no-return-value is a fairly common 
+scenario. We could in theory handle other types, but it would likely just be confusing.
+
+Next, we add some error checking code concerning the data pointer:
+
+```zig
+    if ((need_data and data == null) or (!need_data and data != null)) {
+        return error.InvalidArg;
+    }
+```
+
+And finally the call to `createFunction()`:
+
+```zig
+    return try self.createFunction(utf8name, ns.callback, data);
+```
+
+## Using the revised API
+
+Now we're ready to expand on our addon's functionalities. Go back to `addon.zig` and add these
+functions:
+
+```zig
+pub fn foo() void {
+    std.debug.print("Hello world!\n", .{});
+}
+
+pub fn bar() !void {
+    return error.IFoughtTheLawAndTheLawWon;
+}
+
+pub fn add(env: Env, arg1: Value, arg2: Value) !Value {
+    const n1 = try env.getValueInt32(try env.coerceToNumber(arg1));
+    const n2 = try env.getValueInt32(try env.coerceToNumber(arg2));
+    return try env.createInt32(n1 + n2);
+}
+
+pub fn hello(env: Env, name: Value) !void {
+    // coerce name to string
+    const str = try env.coerceToString(name);
+    // get UTF-8 string
+    var buffer: [256]u8 = undefined;
+    const len = try env.getValueStringUtf8(str, &buffer);
+    const s = buffer[0..len];
+    std.debug.print("Hello, {s}!\n", .{s});
+}
+```
+
+We make these functions public so that we can loop through them in `attachExports()`:
+
+```zig
+fn attachExports(env: Env, exports: Value) !void {
+    inline for (comptime std.meta.declarations(@This())) |decl| {
+        const func = @field(@This(), decl.name);
+        const callback = try env.createCallback(decl.name, func, false, null);
+        try env.setNamedProperty(exports, decl.name, callback);
+    }
+}
+```
+
+Rebuild the addon with the same command as before:
+
+```sh
+zig build-lib addon.zig -lc -Inode-api-headers/include -dynamic -femit-bin=test.node
+```
+
+Then load the addon in Node:
+
+```
+Welcome to Node.js v20.10.0.
+Type ".help" for more information.
+> const { foo, bar, add, hello } = require('./test.node');
+undefined
+```
+
+And call our functions:
+
+```
+> foo();
+Hello world!
+undefined
+> bar();
+Uncaught Error: IFoughtTheLawAndTheLawWon
+> add(123, "456");
+579
+> hello("cruel world");
+Hello, cruel world!
+undefined
+> 
+```
+
+Our API is much friendlier now. We no longer have to bother making our callbacks `callconv(.c)`. 
+And of course, we can use `try` and rely on inferred error sets. The real Zig experience. 
+
+The last thing we want to fix is the CamelCase error messages. Text from `@errorName()` isn't 
+meant for human eyes. The camel has got to go! We'll "decamelize" our error messages using the 
+following function:
+
+```zig
+fn getErrorMessage(err: anytype) [:0]const u8 {
+    @setEvalBranchQuota(200000);
+    switch (err) {
+        inline else => |e| {
+            const message = comptime decamelize: {
+                const name = @errorName(e);
+                var cap_count: usize = 0;
+                for (name, 0..) |letter, i| {
+                    if (i > 0 and std.ascii.isUpper(letter)) cap_count += 1;
+                }
+                var buffer: [name.len + cap_count + 1]u8 = undefined;
+                var index: usize = 0;
+                for (name, 0..) |letter, i| {
+                    if (std.ascii.isUpper(letter)) {
+                        if (i > 0) {
+                            buffer[index] = ' ';
+                            index += 1;
+                            buffer[index] = std.ascii.toLower(letter);
+                        } else {
+                            buffer[index] = letter;
+                        }
+                    } else {
+                        buffer[index] = letter;
+                    }
+                    index += 1;
+                }
+                buffer[index] = 0;
+                break :decamelize buffer;
+            };
+            return @ptrCast(&message);
+        },
+    }
+}
+```
+
+We replace the call to `@errorName()` with `getErrorMessage()` in `napi_register_module_v1`:
+
+```zig
+                std.debug.print("Unable to register Node API module: {s}", .{getErrorMessage(err)});
+```
+
+And in `callback()`:
+
+```zig
+                env.throwError(null, getErrorMessage(err)) catch {};
+```
+
+After recompilation, calling `bar()` in Node now gives us a human-readable error message:
+
+```
+Welcome to Node.js v20.10.0.
+Type ".help" for more information.
+> const { foo, bar, add, hello } = require('./test.node');
+undefined
+> bar();
+Uncaught Error: I fought the law and the law won
+> 
+```
