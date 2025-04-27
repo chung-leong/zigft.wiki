@@ -61,21 +61,21 @@ Compile Log Output:
 @as(fn (*c_uint, *c_uint, *c_uint) error{Unexpected}!void, (function 'call3'))
 ```
 
-In the above example the new function has the same arguments as the old function, so we simply can
+In the above example the new function has the same arguments as the old function, so we can simply
 pass `args` to `@call()`. When we change the argument list, we would need to a construct a new
 `ArgsTuple`, mapping items from the new tuple to the old.
 
 ## Code generation
 
 While comptime allows us to "translate" a function from C to Zig, it is not enough when we want to 
-translating a whole API. The immediate problem is that Zig currently does not allow us to attach 
-decls to a struct type through `@Type()`. We simply cannot create a new namespace with callable 
-functions. And even if we could, such a solution would be too difficult to use as the namespace 
+translate a whole API. The immediate problem is that Zig currently does not allow us to attach 
+decls to a struct type through `@Type()`. We cannot create a new namespace with callable functions.
+And even if we could, such a solution would be too difficult to use since this new namespace 
 would be a complete mystery box. We need actual code that tells us what functions are available, 
 code from which we can generate autodoc.
 
 In addition to a comptime API translator, Zigft provides a code generator. It generates code that 
-sets up the translator. It also adjusts naming conventions and generate hints for programmers. 
+sets up the translator. It also adjusts naming conventions and generates hints for programmers. 
 The rest of this article is going to be about using the code generator. As an exercise, we're going
 to "Zigify" the [Node API](https://nodejs.org/api/n-api.html). You're welcomed to follow along. 
 It's best way to learn how you may take advantage of it in your own projects.
