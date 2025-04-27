@@ -923,9 +923,9 @@ First we need to engage in more function transform. We're going to create an ana
 `createFunction()`, one that accepts Zig functions (that can return errors) instead. Our method 
 will then generate at comptime C wrappers with error-handling code.
 
-## Mo' comptime wrappers
+## More comptime magic
 
-Go back to `napi.zig` and add the following snippet:
+Go back to `napi.zig` and add the following snippet at the bottom:
 
 ```zig
 pub fn createCallback(
@@ -939,11 +939,11 @@ pub fn createCallback(
 }
 ```
 
-So our version of `createFunction()` is going to be called `createCallback()`. Instead of a 
-function pointer it takes an argument of `anytype`. It also accepts a `bool` indicating whether the
-function wants the JavaScript `this` object.
+Our version of `createFunction()` is going to be called `createCallback()`. Instead of a function 
+pointer it takes an argument of `anytype`. It also accepts a `bool` indicating whether the function
+wants the JavaScript `this` object.
 
-We'll first add some sanity checking code:
+We'll first add some sanity-checking code:
 
 ```zig
     const FT = @TypeOf(func);
@@ -982,8 +982,8 @@ Then the following comptime code that examines the argument list:
 ```
 
 As vararg functions are rare, it doesn't make sense to let each callback fetch their own arguments
-through `getCbInfo()`. Instead, `createCallback()` is going fetch their arguments for them, based 
-on info from `@typeInfo()`. The type of functions we expect to see look like this:
+through `getCbInfo()`. Instead, `createCallback()` is going to fetch their arguments for them. The 
+type of functions we expect to see look like this:
 
 ```zig
 fn foo(env: Env, arg0: Value, arg1: Value) !Value
@@ -1001,7 +1001,7 @@ or this:
 fn foo(env: Env, data: *SomeData, arg0: Value) !Value
 ```
 
-In the next step, we're going to define a namespace containing the C wrapper: 
+In the next step, we're going to define a namespace containing the wrapper function: 
 
 ```zig
     const ns = struct {
@@ -1053,8 +1053,9 @@ In the next step, we're going to define a namespace containing the C wrapper:
     };
 ```
 
-`callback()` is the actual function whose address will be given to `createFunction()`. All it does 
-is handling errors. The work of invoking the callback is punted to a Zig function, `handleCall()`.
+`callback()` is the actual function whose address will be given to `createFunction()`. It uses the C
+calling convention. Mainly it just handles errors. The work of invoking the callback is punted to a 
+regular Zig function, `handleCall()`.
 
 We use `getCbInfo()` to retrieve arguments from Node.js. As mentioned earlier, we aren't 
 particularly happy with this function's not-so-Zig-like interface. It's good that it's not going
@@ -1063,7 +1064,7 @@ to be a front-facing function in our revised API.
 We allow callbacks to return `void` instead of `Value` since no-return-value is a fairly common 
 scenario. We could in theory handle other types, but it would likely just be confusing.
 
-To finish off, we'll add some error checking code concerning the data pointer:
+To finish off, we'll add some error-checking code related to the data pointer:
 
 ```zig
     if ((need_data and data == null) or (!need_data and data != null)) {
@@ -1152,11 +1153,10 @@ undefined
 ```
 
 Our API is much friendlier now. We no longer have to bother making our callbacks `callconv(.c)`. 
-And of course, we can use `try` and rely on inferred error sets. The real Zig experience. 
+And of course, we can use `try` to deal with error unions. The real Zig experience. 
 
-The last thing we want to fix is the CamelCase error messages. Text from `@errorName()` isn't 
-meant for human eyes. The camel has got to go! We'll "decamelize" our error messages using the 
-following function:
+The last thing we want to fix is the CamelCase error messages. Their appearance makes our work
+look sloppy. We'll "decamelize" them using the following function:
 
 ```zig
 fn getErrorMessage(err: anytype) [:0]const u8 {
@@ -1206,7 +1206,7 @@ And in `callback()`:
                 env.throwError(null, getErrorMessage(err)) catch {};
 ```
 
-After recompilation, calling `bar()` in Node now gives us a human-readable error message:
+After recompilation, calling `bar()` in Node gives us a human-readable error message:
 
 ```
 Welcome to Node.js v20.10.0.
@@ -1216,4 +1216,69 @@ undefined
 > bar();
 Uncaught Error: I fought the law and the law won
 > 
+```
+
+## Deal with issues on Windows
+
+Now let us try to cross-compile for Windows:
+
+```sh
+zig build-lib addon.zig -lc -Inode-api-headers/include -dynamic -femit-bin=win32.node -target x86_64-windows
+```
+
+The result is going to be a long list of undefined symbol error:
+
+```
+error: lld-link: undefined symbol: napi_set_named_property
+    note: referenced by /home/cleong/zigft/fn-transform.zig:116
+    note:               win32.node.obj:(zigft.fn-transform.getPyramid((function 'call'),.{ .auto = {} }).call4)
+error: lld-link: undefined symbol: napi_get_cb_info
+    note: referenced by /home/cleong/zigft/fn-transform.zig:116
+    note:               win32.node.obj:(zigft.fn-transform.getPyramid((function 'call'),.{ .auto = {} }).call4.3)
+error: lld-link: undefined symbol: napi_get_undefined
+    note: referenced by /home/cleong/zigft/fn-transform.zig:104
+    note:               win32.node.obj:(zigft.fn-transform.getPyramid((function 'call'),.{ .auto = {} }).call1)
+```
+
+On Windows, importing external functions requires the use of 
+[import libraries](https://learn.microsoft.com/en-us/cpp/build/reference/working-with-import-libraries-and-export-files?view=msvc-170). 
+We can create such a library from Node API's `.def` file using the Zig compiler's builtin 
+`dlltool`. We don't want to do that though. If you open `node-api-header/def/node_api.def`, you 
+can see the problem at the very top:
+
+```
+NAME NODE.EXE
+EXPORTS
+napi_async_destroy
+napi_async_init
+napi_cancel_async_work
+napi_create_async_work
+```
+
+An import library would tie our Node API functions to an executable named `node.exe`. A DLL 
+employing this linkage approach would not load in Electron, Bun, and others. 
+
+So instead of relying on the Windows kernel, we're going to handle the linkage process ourselves,
+using the API translator's late binding facility. The `late_bind_fn` callback accepts the name of
+a function as argument and returns pointer to it. Here's our implementation:
+
+```zig
+fn getProcAddress(name: [:0]const u8) *const anyopaque {
+    const module = std.os.windows.kernel32.GetModuleHandleW(null) orelse unreachable;
+    return std.os.windows.kernel32.GetProcAddress(module, name) orelse {
+        var buffer: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buffer, "Unable to import function: {s}", .{name}) catch &buffer;
+        @panic(msg);
+    };
+}
+```
+
+We use it when the build target is Windows:
+
+```zig
+    .error_scheme = api_translator.BasicErrorScheme(Status, Error, Error.Unexpected),
+    .late_bind_fn = switch (@import("builtin").target.os.tag) {
+        .windows => getProcAddress,
+        else => null,
+    },
 ```
