@@ -1220,13 +1220,14 @@ Uncaught Error: I fought the law and the law won
 
 ## Deal with issues on Windows
 
-Now let us try to cross-compile for Windows:
+I said that was the last thing we need to fix, but I forgot about Windows. If you try to 
+cross-compile for that OS using the following command:
 
 ```sh
 zig build-lib addon.zig -lc -Inode-api-headers/include -dynamic -femit-bin=win32.node -target x86_64-windows
 ```
 
-The result is going to be a long list of undefined symbol error:
+You would get a long list of errors:
 
 ```
 error: lld-link: undefined symbol: napi_set_named_property
@@ -1240,11 +1241,11 @@ error: lld-link: undefined symbol: napi_get_undefined
     note:               win32.node.obj:(zigft.fn-transform.getPyramid((function 'call'),.{ .auto = {} }).call1)
 ```
 
-On Windows, importing external functions requires the use of 
+On Windows, importation of external functions requires the use of 
 [import libraries](https://learn.microsoft.com/en-us/cpp/build/reference/working-with-import-libraries-and-export-files?view=msvc-170). 
-We can create such a library from Node API's `.def` file using the Zig compiler's builtin 
-`dlltool`. We don't want to do that though. If you open `node-api-header/def/node_api.def`, you 
-can see the problem at the very top:
+While we can easily create such a library from Node API's `.def` file using Zig's builtin 
+`dlltool`, that's not the right approach here. If you open `node-api-header/def/node_api.def`, you 
+can see why from the very first line:
 
 ```
 NAME NODE.EXE
@@ -1256,11 +1257,12 @@ napi_create_async_work
 ```
 
 An import library would tie our Node API functions to an executable named `node.exe`. A DLL 
-employing this linkage approach would not load in Electron, Bun, and others. 
+created in this manner would not be loadable in Electron, Bun, and others. So instead of 
+relying on Windows, we're going to handle the linkage process ourselves, using the API translator's
+late binding facility. 
 
-So instead of relying on the Windows kernel, we're going to handle the linkage process ourselves,
-using the API translator's late binding facility. The `late_bind_fn` callback accepts the name of
-a function as argument and returns pointer to it. Here's our implementation:
+The `late_bind_fn` callback accepts the name of a function as argument and returns pointer to it. 
+Here's our implementation:
 
 ```zig
 fn getProcAddress(name: [:0]const u8) *const anyopaque {
@@ -1273,12 +1275,41 @@ fn getProcAddress(name: [:0]const u8) *const anyopaque {
 }
 ```
 
-We use it when the build target is Windows:
+It's only used when the build target is Windows:
+
+```zig
+const late_binder = switch (builtin.target.os.tag) {
+    .windows => getProcAddress,
+    else => null,
+};
+```
+
+And we need to set it in the API transpator's options:
 
 ```zig
     .error_scheme = api_translator.BasicErrorScheme(Status, Error, Error.Unexpected),
-    .late_bind_fn = switch (@import("builtin").target.os.tag) {
-        .windows => getProcAddress,
-        else => null,
-    },
+    .late_bind_fn = late_binder,
 ```
+
+The code generator's `late_bind_expr` option can also be used for this purpose.
+
+After this switch to late binding, the addon will cross-compile correctly for Windows.
+
+## Source code
+
+The complete source code for this example can be found 
+[here](https://github.com/chung-leong/zigft/tree/main/examples/napi).
+
+## Conclusion
+
+Thank you for reading all the way through! Even through it's designed to be an automated process,
+converting an API using the translator does requires a quite bit of manual work. A lot of it is 
+due to the ambiguity permitted by C but not allowed in Zig. Once you have basically established 
+the rules on how an API should be transformed, keeping it update-to-date will be easy. While 
+functionalities might get added, code conventions tend not to change. Minor adjustments and a 
+code regeneration should suffice in many cases.
+
+The use case described in this article involves an error scheme where explicit error codes are 
+used to indicate error conditions. The API translator has a builtin support for another popular
+scheme, where invalid values such as null pointers, are returned on error. I'll describe how it 
+works in a future article.
