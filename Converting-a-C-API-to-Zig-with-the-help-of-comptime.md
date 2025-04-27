@@ -1,8 +1,8 @@
 One of the nicest things about programming in Zig is the cleaner manner by which we handle 
 errors. When we have to interact with a C API though, we lose this nicety. We end up forced to 
-programmer in a C manner in Zig. That's one of the reason why my project, 
+program in a C manner in Zig. That's one of the reason why my project, 
 [Zigar](https://github.com/chung-leong/zigar), still relies on C in certain critical parts. The 
-payoff from rewriting every to Zig just hasn't seemed large enough. 
+payoff from rewriting everything to Zig just hasn't seemed large enough. 
 
 Recently I decided to finally bite the bullet and get rid of the C stuff. I had just published
 the Zigft library. I know that "Zigifying" a C API with the help of function transform is going to 
