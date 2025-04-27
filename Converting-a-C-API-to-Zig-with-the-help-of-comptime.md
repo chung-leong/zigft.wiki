@@ -983,7 +983,7 @@ Then the following comptime code that examines the argument list:
 
 As vararg functions are rare, it doesn't make sense to let each callback fetch their own arguments
 through `getCbInfo()`. Instead, `createCallback()` is going fetch their arguments for them, based 
-on the info from `@typeInfo()`. The type of functions we expect to see look like this:
+on info from `@typeInfo()`. The type of functions we expect to see look like this:
 
 ```zig
 fn foo(env: Env, arg0: Value, arg1: Value) !Value
@@ -998,10 +998,10 @@ fn foo(env: Env, this: Value, arg0: Value, arg1: Value) !void
 or this:
 
 ```zig
-fn foo(env: Env, data: *PointerType, arg0: Value) !Value
+fn foo(env: Env, data: *SomeData, arg0: Value) !Value
 ```
 
-Next, we're going to define a namespace that containing the C wrapper: 
+In the next step, we're going to define a namespace containing the C wrapper: 
 
 ```zig
     const ns = struct {
@@ -1063,7 +1063,7 @@ to be a front-facing function in our revised API.
 We allow callbacks to return `void` instead of `Value` since no-return-value is a fairly common 
 scenario. We could in theory handle other types, but it would likely just be confusing.
 
-Next, we add some error checking code concerning the data pointer:
+To finish off, we'll add some error checking code concerning the data pointer:
 
 ```zig
     if ((need_data and data == null) or (!need_data and data != null)) {
@@ -1071,7 +1071,7 @@ Next, we add some error checking code concerning the data pointer:
     }
 ```
 
-And finally the call to `createFunction()`:
+Then the call to `createFunction()` itself:
 
 ```zig
     return try self.createFunction(utf8name, ns.callback, data);
