@@ -924,7 +924,7 @@ to get anything done. In in the above code we had resorted to `catch unreachable
 obviously not acceptable in real code.
 
 First we need to do more function transform. We want an analog of `createFunction()` that accepts 
-regular Zig functions--ones that can return errors. This method should then generate at comptime 
+regular Zig functions--ones able to return errors. This method should then generate at comptime 
 C-convention wrappers with proper error handling.
 
 ## More comptime magic
