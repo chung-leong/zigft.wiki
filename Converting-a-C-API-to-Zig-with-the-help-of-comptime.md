@@ -1,18 +1,17 @@
-One of the nicest things about programming in Zig is the cleaner manner by which we handle 
+One of the nicest things about programming in Zig is the clean manner by which we can handle 
 errors. When we have to interact with a C API though, we lose this nicety. We end up forced to 
-program in a C manner in Zig. That's one of the reason why my project, 
-[Zigar](https://github.com/chung-leong/zigar), still relies on C in certain critical parts. The 
-payoff from rewriting everything to Zig just hasn't seemed large enough. 
+program more in a C manner. That's one of the reason why my project, 
+[Zigar](https://github.com/chung-leong/zigar), still uses on C for in some parts. The payoff 
+from rewriting everything to Zig just hasn't seemed large enough. 
 
-Recently I decided to finally bite the bullet and get rid of the C stuff. I had just published
-the Zigft library. I know that "Zigifying" a C API with the help of function transform is going to 
-be a lot easier. 
+Recently I decided to bite the bullet and get rid of the C stuff. I had just published the Zigft 
+library. I know that "Zigifying" a C API can be a lot easier with the help of function transform.
 
 ## What is function transform?
 
 Function transform is a way of generating wrapper functions automatically using Zig comptime
 programming. Suppose we have an API consisting of functions returning `true` on success and 
-`false` on failure. We want instead functions returning `void` on success and `error.Unexpected` 
+`false` on failure. We want functions that return `void` on success and `error.Unexpected` 
 on failure. Here's how the transform function would look:
 
 ```zig
@@ -39,8 +38,9 @@ fn translate(comptime func: anytype) Translated(@TypeOf(func)) {
 }
 ```
 
-So we start with a function that accepts a [`ArgsTuple`](https://ziglang.org/documentation/0.14.0/std/#std.meta.ArgsTuple) 
-as its sole argument. We give it to Zigft's `spreadArgs()`, which returns a function where the 
+So we start with a function that accepts a 
+[`ArgsTuple`](https://ziglang.org/documentation/0.14.0/std/#std.meta.ArgsTuple) as its only
+argument. We give this function to Zigft's `spreadArgs()`, which returns a new function where the
 tuple items are spread across the argument list. Here's the code in action:
 
 ```zig
@@ -61,7 +61,7 @@ Compile Log Output:
 @as(fn (*c_uint, *c_uint, *c_uint) error{Unexpected}!void, (function 'call3'))
 ```
 
-In the above example the new function has the same arguments as the old function, so we can simply
+In the example above the new function has the same arguments as the old function, so we can simply
 pass `args` to `@call()`. When we change the argument list, we would need to a construct a new
 `ArgsTuple`, mapping items from the new tuple to the old.
 
@@ -69,16 +69,16 @@ pass `args` to `@call()`. When we change the argument list, we would need to a c
 
 While comptime allows us to "translate" a function from C to Zig, it is not enough when we want to 
 translate a whole API. The immediate problem is that Zig currently does not allow us to attach 
-decls to a struct type through `@Type()`. We cannot create a new namespace with callable functions.
+decls to a struct type through `@Type()`. We cannot create a new namespace with callable functions. 
 And even if we could, such a solution would be too difficult to use since this new namespace 
-would be a complete mystery box. We need actual code that tells us what functions are available, 
+would essentially be a mystery box. We need actual code that tells us what functions are available, 
 code from which we can generate autodoc.
 
 In addition to a comptime API translator, Zigft provides a code generator. It generates code that 
-sets up the translator. It also adjusts naming conventions and generates hints for programmers. 
+sets up the translator. It also adjusts naming conventions and produces hints for programmers. 
 The rest of this article is going to be about using the code generator. As an exercise, we're going
-to "Zigify" the [Node API](https://nodejs.org/api/n-api.html). You're welcomed to follow along. 
-It's best way to learn how you may take advantage of it in your own projects.
+to Zigify the [Node API](https://nodejs.org/api/n-api.html). You're welcomed to follow along. It's 
+the best way to learn how you may make use of the process in your own projects.
 
 ## Getting started
 
@@ -149,19 +149,19 @@ fn getErrorName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
 }
 ```
 
-The code above is our initial attempt. Node API is fairly large so we're not going to get 
+The code above represent our initial attempt. Node API is fairly large so we're not going to get
 everything right on the first try. Translating it is going to be an incremental process.
 
-`CodeGenerator` is a parameterized type that accepts an option struct. The options, for the most
-part, are self-explanatory. One key option is `c_error_type`, which is the enum type returned by 
+`CodeGenerator` is a parameterized type that accepts an option struct. The options for the most
+part are self-explanatory. One key option is `c_error_type`, which is the enum type returned by 
 the API's functions. In the present case it's 
 [`napi_status`](https://nodejs.org/api/n-api.html#napi_status). The `filter_fn` callback is also
 important. Because C has no concept of namespace, we need a way to filter out types and functions
 from header files that the API header file includes. Here, we simply look for the `napi_` prefix.
 
-The other callbacks are used to change the names of various items. In Zig, the convention is 
+The other callbacks are used to change the names of various things. In Zig, the convention is 
 camelCase for functions, CamelCase for types and errors, and snake_case for enum items. Two 
-functions are provided to help you make the necessary changes: `camelize()` and `snakify()`.
+functions are provided to help you make these changes: `camelize()` and `snakify()`.
 
 Callbacks are also available for names of struct fields and function parameters. The convention
 for these in C will generally match the one used by Zig, so they're omitted here.
@@ -169,7 +169,9 @@ for these in C will generally match the one used by Zig, so they're omitted here
 After setting up the code generator, it's just a matter of callings its `analyze()` method to 
 process the header file and `print()` to save its output to a file.
 
-When you open `gen-napi-output.zig`, the first thing you'll notice is that error set derived 
+## Examining the results
+
+When you open `gen-napi-output.zig`, the first thing you'll notice is the error set derived 
 from [`napi_status`](https://nodejs.org/api/n-api.html#napi_status):
 
 ```zig
@@ -203,7 +205,8 @@ pub const Error = error{
 
 The code generator uses the `enum_is_error_fn` callback to decide whether an enum item represents
 an error. The default implementation returns `true` when an item has a non-zero value. Basically,
-the first item is assumed to be the one and only positive status. This is a fairly common scheme.
+the first item is assumed to be the one and only positive status, with the rest being errors. 
+This is a fairly common scheme.
 
 The API translator is capable of handling scenarios where there're multiple positive statuses.
 
@@ -246,20 +249,20 @@ We do this:
     });
 ```
 
-The first argument to `c_to_zig.translate()` is the name of the C func. We use a name here 
-instead referencing the function directly to allow for lazy binding.
+The first argument to `c_to_zig.translate()` is the name of the C function. We use a name here
+instead referencing the function directly to allow for late binding.
 
 The second argument, a `bool`, determines whether the new function returns an error union. 
 It's usually `true` when the C function returns the type specified by `options.c_error_type`. 
 You can make the generator emit `false` here using the `error_union_is_returned_fn` callback
-if a particular function is supposed to return the status. 
+if a particular function is supposed to return a status code. 
 
 The third argument, another `bool`, is only relevant when there're multiple status codes indicating
 success. When `true`, the new function will return `void`, discarding the status. The idea here is 
 that only a few functions can succeed in multiple ways. You can specify which ones using the 
 `status_is_returned_fn` callback.
 
-The fourth argument is a tuple containing argument types of the new function. It's typically empty 
+The fourth argument is a tuple containing the new function's argument types . It's typically empty,
 as argument types can be obtained from the translator's global substitution table. If you scroll 
 all the way down to the bottom of the file you'll see this table:
 
@@ -280,8 +283,8 @@ const c_to_zig = api_translator.Translator(.{
 });
 ```
 
-Because C enums aren't unique types, they can't be handled this way. The per-function tuple is 
-always used for such arguments: 
+Because C enums aren't unique types, they can't be mapped in this fashion. The per-function tuple 
+is always used for such arguments: 
 
 ```zig
 pub const releaseThreadsafeFunction: fn (
@@ -315,8 +318,8 @@ zig test gen-napi-output.zig -Inode-api-headers/include
 
 ## Improving on the translation
 
-While looking through the substitution table and function listing, you might have noticed the 
-appearances of types with "AnonymousXXXX" as their names:
+While looking through the substitution table and function listing, you might have noticed that 
+some types have "AnonymousXXXX" as their names:
 
 ```zig
 pub const getLastErrorInfo: fn (
@@ -325,8 +328,8 @@ pub const getLastErrorInfo: fn (
 ```
 
 This is a sign that our filter function is filtering out types that are actually needed. As it 
-turns out, some of the newer types and functions in Node API use the "node_api_" prefix instead 
-of "napi_". We need to adjust our code to account for this:
+turns out, newer types and functions in Node API use the "node_api_" prefix instead of "napi_". 
+We need to adjust our code to account for this:
 
 ```zig
 const prefixes = .{
@@ -376,8 +379,7 @@ pub const getLastErrorInfo: fn (
 ) Error!*const ExtendedErrorInfo = c_to_zig.translate("napi_get_last_error_info", true, false, .{});
 ```
 
-Consistent with the documentation, we also see that the new type `BasicEnv` is simply a variant of 
-`Env`:
+Consistent with the documentation, we also see that `BasicEnv` is simply a variant of `Env`:
 
 ```zig
 pub const Env = *opaque {};
@@ -387,7 +389,7 @@ pub const BasicEnv = NogcEnv;
 
 ## Moving everything into @This()
 
-As nearly all Node API functions accepts an `napi_env` as their first argument, it'd be more 
+As nearly all Node API functions accept a `napi_env` as their first argument, it'd be more 
 convenient if we threat it as these functions' `self` argument. We want to turn them into methods,
 in other words. To do this, we add the `c_root_struct` option:
 
@@ -424,8 +426,8 @@ pub const NogcEnv = *@This();
 pub const BasicEnv = NogcEnv;
 ```
 
-While functions that can work in a more limited environment still show that there're different
-from others in API:
+While functions that can work in a more limited environment still show that they're different
+from other functions in API:
 
 ```zig
 pub const getLastErrorInfo: fn (
@@ -465,7 +467,7 @@ pub const KeyFilter = enum(c_uint) {
 };
 ```
 
-Plus its items have the unnecessary "key_" prefix. 
+And its items have the unnecessary "key_" prefix. 
 
 These enums too have items with unwanted prefixes:
 
@@ -528,7 +530,7 @@ pub const PropertyAttributes = packed struct(c_uint) {
 };
 ```
 
-Items that are power of two become bit-fields, while those that are not become constants. And the 
+Items that are power of two become bit-fields while those that are not become constants. And the 
 same happens for `napi_key_filter`:
 
 ```zig
@@ -563,14 +565,14 @@ As there's no distinction between `*` and `[*]` pointers in C, the code generato
 `ptr_is_many_fn` callback to separate the two. By default, pointers are assumed to be single
 unless they point to a character type. 
 
-While we could use a callback to change `*const Value` to `[*]const Value`, we're not going to do 
-that. Instead, we'll use a different callback, `param_is_slice_len_fn`, to merge `argc` and `argv` 
-into a slice pointer. This callback works on a per-function basis and overrides the results from 
-`ptr_is_many_fn` (and `ptr_is_null_terminated_fn`).
+While we could use `ptr_is_many_fn` to change `*const Value` to `[*]const Value`, we're not going 
+to do that. Instead, we'll use a different callback, `param_is_slice_len_fn`, to merge `argc` and 
+`argv` into a slice pointer. This callback works on a per-function basis and overrides the results 
+from `ptr_is_many_fn` (and `ptr_is_null_terminated_fn`).
 
-First, we need to collect the names of functions that we to change. As Node API is inconsistent in
-argument ordering, we need to divide the functions into two groups: one where the length comes 
-before  the pointer and one where the length comes after:
+First, we need to collect the names of functions that we want changed. As Node API is inconsistent 
+in argument ordering, we need to divide the functions into two groups: ones where the length comes 
+before the pointer and ones where the length comes after:
 
 ```zig
 const slice_len_before_fns = .{
@@ -586,6 +588,9 @@ const slice_len_after_fns = .{
     "napi_create_string_utf16",
     "napi_create_external_arraybuffer",
     "napi_create_function",
+    "napi_get_value_string_latin1",
+    "napi_get_value_string_utf8",
+    "napi_get_value_string_utf16",
     "napi_define_class",
     "napi_fatal_error",
 };
@@ -622,7 +627,7 @@ pub const callFunction: fn (
 
 `translateMerge()` performs a secondary transform on the result from `translate()`, merging 
 `ptr` and `len` into a single slice pointer. It can handle `void/anyopaque` pointers, which 
-get turned into `[]u8`.
+become `[]u8`.
 
 ## Allowing pointers to be optional
 
@@ -632,8 +637,8 @@ really the case. A null pointer would cause a crash more often than not.
 
 The code generator deals with this situation using two callbacks: `ptr_is_optional_fn` works at the 
 type level. The default implementation simply returns `false`, making all pointer types 
-non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you to more 
-precisely specify which argument is optional. The latter is the what we'll use:
+non-optional. `param_is_optional_fn` works on a per-function basis, meanwhile, allowing you to 
+specify more precisely which argument is optional. The latter is the what we'll use:
 
 From looking through the [Node API documentation](https://nodejs.org/api/n-api.html), we know that
 arguments with these names are always optional:
@@ -663,7 +668,6 @@ const optional_params = .{
     // function pointers
     .{ .fn_name = "napi_finalize", .arg_indices = .{2} },
     .{ .fn_name = "napi_threadsafe_function_call_js", .arg_indices = .{ 2, 3 } },
-
 };
 ```
 
@@ -754,8 +758,8 @@ const inout_params = .{
 };
 ```
 
-`argv` needs to be a `[*]` pointer. Since we can't use merge `argc` and `argv` into a slice here, 
-we have to fix this using the `ptr_is_many_fn` callback:
+`argv` also needs to be a `[*]` pointer. Since we can't use merge `argc` and `argv` into a slice 
+here, we have to fix this using the `ptr_is_many_fn` callback:
 
 ```zig
         .ptr_is_many_fn = isPointerMany,
@@ -826,8 +830,8 @@ future.
 
 ## Seeing the code in action
 
-Time for just to create an actual Node addon. First, save `gen-napi-output.zig` as `napi.zig`.
-We're going to make changes to this file. We want to make sure we don't accidentally overwrite 
+Time for us to create an actual Node addon. First, save `gen-napi-output.zig` as `napi.zig`.
+We're going to make changes to this file. Need to make sure we don't accidentally overwrite 
 our work.
 
 At the bottom of `napi.zig` add the following:
@@ -843,7 +847,7 @@ pub fn createAddon(comptime attachExports: anytype) void {
 
         export fn napi_register_module_v1(env: Env, exports: Value) ?Value {
             attachExports(env, exports) catch |err| {
-                std.debug.print("Unable to register Node API module: {s}", .{@erro(err)});
+                std.debug.print("Unable to register Node API module: {s}", .{@errorName(err)});
             };
             return null;
         }
@@ -851,13 +855,13 @@ pub fn createAddon(comptime attachExports: anytype) void {
 }
 ```
 
-This is the actual code for registering an addon. This information is gained from looking at the 
-header file and deciphering a number of C macros. Basically two functions are exported under 
+This is the actual code for registering an addon. This information is gained from studying the 
+header file and deciphering some convoluted C macros. Basically two functions are exported under 
 specific names. Node.js will look for these after it loads the shared library containing the 
 addon (which has the extension `.node` instead of `.so`, `.dll`, or `.dynlib`).
 
-`napi_register_module_v1()` receives a JavaScript object. We're supposed to attach functions 
-to it. That's done here using a function supplied at comptime.
+`napi_register_module_v1()` receives a JavaScript object, to which We're supposed to attach 
+functions and classes. That's done here using a function supplied at comptime.
 
 Create `addon.zig` and paste in the following:
 
@@ -884,9 +888,8 @@ fn foo(env: Env, _: CallbackInfo) callconv(.c) Value {
 }
 ```
 
-`createFunction()` creates a JavaScript function that calls the supplied C callback. We attach it
-to the export object using `setNamedProperty()`. One problem you might have noticed already is how 
-we can't use `try` in the callback.
+`createFunction()` creates a JavaScript function that calls the supplied callback. We attach it
+to the export object using `setNamedProperty()`. 
 
 Use the following command to create the addon:
 
@@ -914,14 +917,15 @@ undefined
 >
 ```
 
-Yeh! We have just created a Node native-code addon! All it does is print out "Hello world!". 
-Let us now expand upon our addon's functionalities... Well, we actually cannot do that. Our API
-is basically unusable right now because every function in it returns an error union. It's hard to
-get anything done when we can't use `try`.
+Yeh! We have just created a Node native-code addon! All it does is print out "Hello world!". Let us
+now expand upon our addon's functionalities... Actually, we can't. Our API is basically unusable 
+right now. Every function returns an error union and we can't use `try` in the callback. It's hard
+to get anything done. In in the above code we had resorted to `catch unreachable`. That's 
+obviously not acceptable in real code.
 
-First we need to engage in more function transform. We're going to create an analog of 
-`createFunction()`, one that accepts Zig functions (that can return errors) instead. Our method 
-will then generate at comptime C wrappers with error-handling code.
+First we need to do more function transform. We want an analog of `createFunction()` that accepts 
+regular Zig functions--ones that can return errors. This method should then generate at comptime 
+C-convention wrappers with proper error handling.
 
 ## More comptime magic
 
@@ -957,20 +961,20 @@ Then the following comptime code that examines the argument list:
 
 ```zig
     // figure out how many arguments the function has and whether it needs the data pointer
-    comptime var need_env = false;
     comptime var need_data = false;
+    comptime var need_env = false;
     comptime var arg_count: usize = 0;
     comptime {
         for (f.params, 0..) |param, i| {
             const PT = param.type orelse @compileError("Missing parameter type");
-            if (PT == Env) {
-                if (i != 0) @compileError("Env is expected to be the first argument");
+            if (!need_env and PT == Env) {
+                if (!need_data and i != 0) @compileError("Env is expected to be the first argument");
+                if (need_data and i != 1) @compileError("Env is expected to be the second argument");
                 need_env = true;
             } else if (PT == Value) {
                 arg_count += 1;
-            } else if (@typeInfo(PT) == .pointer) {
-                if (!need_env and i != 0) @compileError("Data pointer is expected to be the first argument");
-                if (need_env and i != 1) @compileError("Data pointer is expected to be the second argument");
+            } else if (!need_data and @typeInfo(PT) == .pointer) {
+                if (i != 0) @compileError("Data pointer is expected to be the first argument");
                 need_data = true;
             } else @compileError("Unexpected argument '" + @typeName(PT) + "'");
         }
@@ -981,9 +985,9 @@ Then the following comptime code that examines the argument list:
     }
 ```
 
-As vararg functions are rare, it doesn't make sense to let each callback fetch their own arguments
-through `getCbInfo()`. Instead, `createCallback()` is going to fetch their arguments for them. The 
-type of functions we expect to see look like this:
+As variadic functions are rare, it doesn't make sense to let each callback fetch their own arguments. 
+Instead, `createCallback()` is going to fetch their arguments for them. The type of functions we 
+expect to see look like this:
 
 ```zig
 fn foo(env: Env, arg0: Value, arg1: Value) !Value
@@ -998,10 +1002,10 @@ fn foo(env: Env, this: Value, arg0: Value, arg1: Value) !void
 or this:
 
 ```zig
-fn foo(env: Env, data: *SomeData, arg0: Value) !Value
+fn foo(self: *SomeStruct, env: Env, arg0: Value) !Value
 ```
 
-In the next step, we're going to define a namespace containing the wrapper function: 
+In the next step, we define a namespace containing the wrapper function: 
 
 ```zig
     const ns = struct {
@@ -1053,9 +1057,9 @@ In the next step, we're going to define a namespace containing the wrapper funct
     };
 ```
 
-`callback()` is the actual function whose address will be given to `createFunction()`. It uses the C
-calling convention. Mainly it just handles errors. The work of invoking the callback is punted to a 
-regular Zig function, `handleCall()`.
+`callback()` is the actual function whose address will be given to `createFunction()`. Mainly it 
+just handles errors. The work of invoking the callback is punted to a regular Zig function, 
+`handleCall()`.
 
 We use `getCbInfo()` to retrieve arguments from Node.js. As mentioned earlier, we aren't 
 particularly happy with this function's not-so-Zig-like interface. It's good that it's not going
@@ -1218,7 +1222,7 @@ Uncaught Error: I fought the law and the law won
 > 
 ```
 
-## Deal with issues on Windows
+## Dealing with Windows
 
 I said that was the last thing we need to fix, but I forgot about Windows. If you try to 
 cross-compile for that OS using the following command:
@@ -1261,7 +1265,7 @@ created in this manner would not be loadable in Electron, Bun, and others. So in
 relying on Windows, we're going to handle the linkage process ourselves, using the API translator's
 late binding facility. 
 
-The `late_bind_fn` callback accepts the name of a function as argument and returns pointer to it. 
+The `late_bind_fn` callback accepts the name of a function as argument and returns a pointer to it.
 Here's our implementation:
 
 ```zig
@@ -1291,9 +1295,10 @@ And we need to set it in the API transpator's options:
     .late_bind_fn = late_binder,
 ```
 
-The code generator's `late_bind_expr` option can also be used for this purpose.
+You can ask the code generator to insert this into the API translator's options using the 
+`late_bind_expr` option.
 
-After this switch to late binding, the addon will cross-compile correctly for Windows.
+After a switch to late binding, the addon will compile correctly for Windows.
 
 ## Source code
 
@@ -1303,13 +1308,15 @@ The complete source code for this example can be found
 ## Conclusion
 
 Thank you for reading all the way through! Even through it's designed to be an automated process,
-converting an API using the translator does requires a quite bit of manual work. A lot of it is 
-due to the ambiguity permitted by C but not allowed in Zig. Once you have basically established 
-the rules on how an API should be transformed, keeping it update-to-date will be easy. While 
-functionalities might get added, code conventions tend not to change. Minor adjustments and a 
-code regeneration should suffice in many cases.
+converting an API using the translator still requires a quite bit of manual work. A lot of it is 
+due to the ambiguity permitted by C but not allowed in Zig. 
+
+Once you have established the rules on how an API should be transformed, keeping it 
+update-to-date should be relatively simple. As coding conventions tend not to change, rerunning
+the code generator should bring the Zig API back in sync with the C API. Perhaps after some minor 
+adjustments.
 
 The use case described in this article involves an error scheme where explicit error codes are 
-used to indicate error conditions. The API translator has a builtin support for another popular
-scheme, where invalid values such as null pointers, are returned on error. I'll describe how it 
+used to signal error conditions. The API translator has a builtin support for another popular
+scheme, where invalid values such as null pointers are returned on error. I'll describe how it 
 works in a future article.
