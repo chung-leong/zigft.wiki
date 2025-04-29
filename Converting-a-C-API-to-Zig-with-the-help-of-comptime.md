@@ -655,7 +655,7 @@ Other instances need to be specified by function name and argument number:
 ```zig
 const optional_params = .{
     .{ .fn_name = "node_api_post_finalizer", .arg_indices = .{ 2, 3 } },
-    .{ .fn_name = "napi_add_finalizer", .arg_indices = .{ 2, 4 } },
+    .{ .fn_name = "napi_add_finalizer", .arg_indices = .{4} },
     .{ .fn_name = "napi_define_class", .arg_indices = .{4} },
     .{ .fn_name = "napi_wrap", .arg_indices = .{ 3, 4 } },
     .{ .fn_name = "napi_property_descriptor", .arg_indices = .{ 0, 1 } },
@@ -1029,7 +1029,7 @@ In the next step, we define a namespace containing the wrapper function:
                 offset += 1;
             }
             if (need_data) {
-                args[offset] = @ptrCast(ptr.?);
+                args[offset] = @ptrCast(@alignCast(ptr.?));
                 offset += 1;
             }
             if (need_this) {
