@@ -39,7 +39,7 @@ fn translate(comptime func: anytype) Translated(@TypeOf(func)) {
 ```
 
 So we start with a function that accepts a 
-[`ArgsTuple`](https://ziglang.org/documentation/0.14.0/std/#std.meta.ArgsTuple) as its only
+[`ArgsTuple`](https://ziglang.org/documentation/0.14.1/std/#std.meta.ArgsTuple) as its only
 argument. We give this function to Zigft's `spreadArgs()`, which returns a new function where the
 tuple items are spread across the argument list. Here's the code in action:
 
