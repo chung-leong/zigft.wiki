@@ -39,7 +39,7 @@ fn translate(comptime func: anytype) Translated(@TypeOf(func)) {
 ```
 
 So we start with a function that accepts a 
-[`ArgsTuple`](https://ziglang.org/documentation/0.14.1/std/#std.meta.ArgsTuple) as its only
+[ArgsTuple](https://ziglang.org/documentation/0.14.1/std/#std.meta.ArgsTuple) as its only
 argument. We give this function to Zigft's `spreadArgs()`, which returns a new function where the
 tuple items are spread across the argument list. Here's the code in action:
 
@@ -120,8 +120,10 @@ pub fn main() !void {
         "gen-napi-output.zig",
     });
     var file = try std.fs.createFileAbsolute(path, .{});
-    try generator.print(file.writer());
-    file.close();
+    defer file.close();
+    var write_buffer: [4096]u8 = undefined;
+    var file_writer = output_file.writer(&write_buffer);
+    try generator.print(&file_writer.interface);
 }
 
 const camelize = api_translator.camelize;
@@ -155,7 +157,7 @@ everything right on the first try. Translating it is going to be an incremental 
 `CodeGenerator` is a parameterized type that accepts an option struct. The options for the most
 part are self-explanatory. One key option is `c_error_type`, which is the enum type returned by 
 the API's functions. In the present case it's 
-[`napi_status`](https://nodejs.org/api/n-api.html#napi_status). The `filter_fn` callback is also
+[napi_status](https://nodejs.org/api/n-api.html#napi_status). The `filter_fn` callback is also
 important. Because C has no concept of namespace, we need a way to filter out types and functions
 from header files that the API header file includes. Here, we simply look for the `napi_` prefix.
 
@@ -172,7 +174,7 @@ process the header file and `print()` to save its output to a file.
 ## Examining the results
 
 When you open `gen-napi-output.zig`, the first thing you'll notice is the error set derived 
-from [`napi_status`](https://nodejs.org/api/n-api.html#napi_status):
+from [napi_status](https://nodejs.org/api/n-api.html#napi_status):
 
 ```zig
 pub const Error = error{
@@ -370,7 +372,7 @@ fn getErrorName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
 ```
 
 After making the above changes and running the program again, we see that 
-[`node_api_basic_env`](https://nodejs.org/api/n-api.html#node_api_basic_env) is no longer ignored 
+[node_api_basic_env](https://nodejs.org/api/n-api.html#node_api_basic_env) is no longer ignored 
 and the declaration for `getLastErrorInfo()` has become:
 
 ```zig
@@ -731,7 +733,7 @@ Note that `napi_module_register()` is actually deprecated. This is not how a Nod
 registers itself. We're only fixing the function for demo purpose.
 
 Another function that suffers from this issue is 
-[`napi_get_cb_info()`](https://nodejs.org/api/n-api.html#node_api_basic_env):
+[napi_get_cb_info()](https://nodejs.org/api/n-api.html#node_api_basic_env):
 
 ```zig
 pub const getCbInfo: fn (
